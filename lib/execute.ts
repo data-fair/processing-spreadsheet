@@ -32,7 +32,7 @@ const sendForm = async (axios: SpreadsheetProcessingContext['axios'], url: strin
   return await dfRetry(async () => {
     const formData = buildForm()
     const contentLength = await util.promisify(formData.getLength.bind(formData))()
-    await log.info(`Chargement de ${formatBytes(contentLength)}`)
+    await log.info(`Uploading ${formatBytes(contentLength, 'en')}`)
     return await axios({
       method: 'post',
       url,
@@ -99,7 +99,7 @@ export const run: RunFunction<ProcessingConfig> = async (context) => {
 const download = async ({ processingConfig, tmpDir, axios, log } : SpreadsheetProcessingContext) => {
   await fs.ensureDir(tmpDir)
 
-  await log.step('Téléchargement du fichier')
+  await log.step('Downloading the file')
   let tmpFile = path.join(tmpDir, 'file')
   await fs.ensureFile(tmpFile)
   if (shouldBeStopped) return
@@ -115,14 +115,14 @@ const download = async ({ processingConfig, tmpDir, axios, log } : SpreadsheetPr
   const fd = await fs.open(tmpFile, 'r')
   await fs.fsync(fd)
   await fs.close(fd)
-  await log.info(`Le fichier a été téléchargé (${filename})`)
+  await log.info(`File downloaded (${filename})`)
   if (shouldBeStopped) return
 
   let xlsxFilename
 
   // Check the file format
   if (filename.toLowerCase().endsWith('.zip')) {
-    await log.info(`Dézippage du fichier ${filename}`)
+    await log.info(`Unzipping ${filename}`)
 
     // Unzip
     await util.promisify(execFile)('unzip', ['-j', tmpFile, '-d', `${tmpFile}-dezip`])
@@ -141,7 +141,7 @@ const download = async ({ processingConfig, tmpDir, axios, log } : SpreadsheetPr
     if (shouldBeStopped) return
 
     if (nbFiles <= 0) {
-      throw new Error('Il n\'y a pas de fichiers .xlsx à traiter dans ce zip.')
+      throw new Error('No .xlsx file found in the zip archive')
     } else {
       // We keep the first .xlsx file we find, we ignore the others
       xlsxFilename = path.basename(filesXlsx[0])
@@ -150,10 +150,10 @@ const download = async ({ processingConfig, tmpDir, axios, log } : SpreadsheetPr
   } else if (filename.toLowerCase().endsWith('.xlsx')) {
     xlsxFilename = filename
   } else {
-    throw new Error('Le format n\'est pas pris en charge')
+    throw new Error(`Unsupported file format (${filename}): expected .xlsx or .zip`)
   }
 
-  await log.info(`Traitement du fichier ${xlsxFilename}`)
+  await log.info(`Processing ${xlsxFilename}`)
 
   return tmpFile
 }
@@ -165,7 +165,7 @@ const download = async ({ processingConfig, tmpDir, axios, log } : SpreadsheetPr
  * @returns Dictionary of available sheet structures (id: {name, fields, featureCount})
  */
 const extraction = async ({ log }: SpreadsheetProcessingContext, tmpFile : string) => {
-  await log.step('Récupération de la structure des données')
+  await log.step('Reading the structure of the sheets')
 
   // Display sheets
   const workbook = new Excel.Workbook()
@@ -175,9 +175,9 @@ const extraction = async ({ log }: SpreadsheetProcessingContext, tmpFile : strin
 
   for (const sheet of workbook.worksheets) {
     if (sheet.columnCount <= 0) {
-      await log.warning(`Feuille ${sheet.id} - ${sheet.name} - Pas d'attributs, INUTILISABLE`)
+      await log.warning(`Sheet ${sheet.id} - ${sheet.name}: no columns, skipped`)
     } else {
-      await log.info(`Feuille ${sheet.id} - ${sheet.name} - ${sheet.actualRowCount - 1} lignes`)
+      await log.info(`Sheet ${sheet.id} - ${sheet.name}: ${sheet.actualRowCount - 1} rows`)
       sheetsList[sheet.id] = { name: sheet.name, featureCount: sheet.actualRowCount - 1 }
     }
   }
@@ -198,7 +198,7 @@ const extraction = async ({ log }: SpreadsheetProcessingContext, tmpFile : strin
 const createDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log } : SpreadsheetProcessingContext, sheetsList: SheetsList, tmpFile: string) => {
   // Narrow the union type to the create-mode branch (caller guarantees datasetMode === 'create').
   const processingConfig = rawConfig as CreateDatasets & Parameters
-  await log.step('Construction des jeux de données')
+  await log.step('Creating the datasets')
 
   const sheetsTab: SheetsTab[] = []
 
@@ -219,7 +219,7 @@ const createDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log 
       const idSheet = sheet.nb
       const nameSheet = sheet.name
       if (!(idSheet in sheetsList && sheetsList[idSheet].name === nameSheet)) {
-        await log.warning(`La feuille ${idSheet} - ${nameSheet} n'est pas présente dans les couches disponibles`)
+        await log.warning(`Sheet ${idSheet} - ${nameSheet} is not in the downloaded file, skipped`)
       } else {
         sheetsTabCreate.push(sheet)
       }
@@ -228,11 +228,11 @@ const createDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log 
 
   // If there are no sheets to extract, we stop here to simplify the display of logs on the interface.
   if (sheetsTabCreate.length <= 0) {
-    await log.warning('Pas de feuilles renseignées')
+    await log.warning('No sheet selected')
     return
   }
 
-  await log.info(`Extraction des feuilles ${sheetsTabCreate.map(sheet => (`${sheet.nb} - ${sheet.name}`)).join(', ')}`)
+  await log.info(`Extracting the sheets ${sheetsTabCreate.map(sheet => (`${sheet.nb} - ${sheet.name}`)).join(', ')}`)
 
   // On stop, break instead of return so the datasets already created are still saved in the config
   for (const sheet of sheetsTabCreate) {
@@ -240,7 +240,7 @@ const createDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log 
 
     const idSheet = sheet.nb
 
-    await log.info(`Création du jeu de données pour la feuille ${idSheet} - ${sheetsList[idSheet].name}`)
+    await log.info(`Creating the dataset of sheet ${idSheet} - ${sheetsList[idSheet].name}`)
 
     const tmpFileCSV = await createTmpFile(tmpDir, tmpFile, sheetsList[idSheet].name, log, () => shouldBeStopped)
     if (!tmpFileCSV) break
@@ -254,7 +254,7 @@ const createDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log 
       formData.append('file', fs.createReadStream(tmpFileCSV), { filename: path.parse(tmpFileCSV).base })
       return formData
     }, log, true)).data
-    await log.info(`   Jeu de données créé, id="${dataset.id}", titre="${dataset.title}"`)
+    await log.info(`   Dataset created, id="${dataset.id}", title="${dataset.title}"`)
 
     const datasetObject = { id: dataset.id, href: dataset.href, title: dataset.title }
     const updateObject = { dataset: datasetObject, sheet: { nb: sheet.nb, name: sheet.name } }
@@ -279,11 +279,11 @@ const createDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log 
 const updateDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log } : SpreadsheetProcessingContext, sheetsList: SheetsList, tmpFile: string) => {
   // Narrow the union type to the update-mode branch (caller guarantees datasetMode === 'update').
   const processingConfig = rawConfig as UpdateDatasets
-  await log.step('Mise à jour des jeux de données')
+  await log.step('Updating the datasets')
 
   // If there are no updates to extract, we stop here to simplify the display of logs on the interface.
   if (!processingConfig.datasets || processingConfig.datasets.length <= 0) {
-    await log.warning('Pas de mises à jour renseignées')
+    await log.warning('No dataset to update')
     return
   }
 
@@ -295,7 +295,7 @@ const updateDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log 
   // Checking the availability of the sheets and the datasets
   for (const update of processingConfig.datasets) {
     if (!update.dataset.id || !update.dataset.title) {
-      await log.warning('Le jeu de données est incomplet (id ou titre manquant)')
+      await log.warning('Incomplete dataset reference (missing id or title), skipped')
       await log.info('')
       continue
     }
@@ -304,9 +304,9 @@ const updateDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log 
       await axios.get(`api/v1/datasets/${update.dataset.id}`)
     } catch (err : any) {
       if ((err.status ?? err.response?.status) === 404) {
-        await log.warning('Le jeu de données n\'existe pas. Il a peut-être été supprimé.')
+        await log.warning(`Dataset ${update.dataset.id} not found, it may have been deleted`)
       } else {
-        await log.warning('L\'identification du jeu de données a échoué.')
+        await log.warning(`Failed to read dataset ${update.dataset.id} (status ${err.status ?? err.response?.status ?? 'unknown'})`)
       }
       await log.info('')
       continue
@@ -314,7 +314,7 @@ const updateDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log 
 
     // SECURITY (normally not necessary) : Checking the availability of the sheets
     if (!(update.sheet.nb! in sheetsList && update.sheet.name! === sheetsList[update.sheet.nb!].name)) {
-      await log.warning(`La feuille ${update.sheet.nb} - ${update.sheet.name} n'est pas présente dans les feuilles disponibles`)
+      await log.warning(`Sheet ${update.sheet.nb} - ${update.sheet.name} is not in the downloaded file, skipped`)
       await log.info('')
       continue
     }
@@ -329,11 +329,11 @@ const updateDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log 
     const dataset = update.dataset
     const idSheet = update.sheet.nb!
     const sheetName = update.sheet.name!
-    await log.info(`Mise à jour du jeu ${dataset.title} avec la feuille ${idSheet} - ${sheetName}`)
+    await log.info(`Updating dataset ${dataset.title} with sheet ${idSheet} - ${sheetName}`)
 
     if (shouldBeStopped) return
 
-    if (update.forceUpdate) await log.info('Mise à jour forcée du schéma')
+    if (update.forceUpdate) await log.info('Forcing the schema update')
 
     // Data update
     const tmpFileCSV = await createTmpFile(tmpDir, tmpFile, sheetsList[idSheet].name, log, () => shouldBeStopped)

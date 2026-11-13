@@ -37,7 +37,7 @@ export const createTmpFile = async (dir : string, tmpFile : string, sheetName : 
 
   if (await fs.pathExists(tmpFileCSV)) return tmpFileCSV
 
-  await log.info('Création du fichier temporaire')
+  await log.info(`Writing the CSV file of sheet ${sheetName}`)
   if (isStopped()) return
 
   // Creating a stream for large files
