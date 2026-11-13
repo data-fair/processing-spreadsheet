@@ -4,7 +4,7 @@ import fs from 'fs-extra'
 import os from 'node:os'
 import path from 'node:path'
 import Excel from 'exceljs'
-import { safeLocalName, removeSymlinks, readSheetsStructure } from '../lib/tmp-file.ts'
+import { safeLocalName, removeSymlinks, readSheetsStructure, createTmpFile } from '../lib/tmp-file.ts'
 
 const tmpDirs: string[] = []
 after(async () => {
@@ -47,5 +47,8 @@ describe('sheets structure', () => {
       { id: 2, name: 'empty', rowCount: 0 },
       { id: 3, name: 'hidden', rowCount: 3 }
     ])
+
+    await assert.rejects(() => createTmpFile(dir, file, 'missing', log, () => false), /Sheet "missing" could not be read/)
+    assert.equal(await fs.pathExists(path.join(dir, 'missing.csv')), false)
   })
 })

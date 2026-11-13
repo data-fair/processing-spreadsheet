@@ -104,6 +104,7 @@ export const createTmpFile = async (dir : string, tmpFile : string, sheetName : 
   const writeStream = fs.createWriteStream(tmpFileCSV, { encoding: 'utf-8' })
 
   // Retrieving the lines from the correct sheet
+  let found = false
   for await (const worksheetReader of workbookReader) {
     // Try to fix a typing problem in ExcelJS
     const reader = worksheetReader as unknown as NamedWorksheetReader
@@ -115,6 +116,7 @@ export const createTmpFile = async (dir : string, tmpFile : string, sheetName : 
     if (reader.name !== sheetName) {
       continue
     }
+    found = true
 
     for await (const row of worksheetReader) {
       if (isStopped()) {
@@ -137,6 +139,13 @@ export const createTmpFile = async (dir : string, tmpFile : string, sheetName : 
   if (isStopped()) {
     writeStream.destroy()
     return
+  }
+
+  // the exceljs stream reader can miss a sheet (see readSheetsStructure): never upload an empty file instead
+  if (!found) {
+    writeStream.destroy()
+    await fs.remove(tmpFileCSV)
+    throw new Error(`Sheet "${sheetName}" could not be read from the workbook`)
   }
 
   await new Promise<void>((resolve, reject) => {
