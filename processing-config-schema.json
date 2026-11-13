@@ -41,7 +41,7 @@
               {
                 "markdown": "**Warning:** if you use a .zip file containing .xlsx files, only the first .xlsx file found will be used.",
                 "x-i18n-markdown": {
-                  "fr": "**Attention :** si vous utiliser un fichier .zip contenant des fichiers .xlsx, seul le premier .xlsx trouvé sera utilisé."
+                  "fr": "**Attention :** si vous utilisez un fichier .zip contenant des fichiers .xlsx, seul le premier .xlsx trouvé sera utilisé."
                 }
               }
             ]
@@ -62,7 +62,7 @@
             "children": [
               "datasetMode",
               {
-                "markdown": "Select the sheets you want to add in the **File Sheets** tab.",
+                "markdown": "Select the sheets you want to add in the **File sheets** tab.",
                 "x-i18n-markdown": {
                   "fr": "Sélectionnez les feuilles que vous voulez ajouter dans l'onglet **Feuilles du fichier**."
                 }
@@ -135,7 +135,8 @@
                     },
                     "layout": {
                       "getItems": {
-                        "url": "${context.dataFairUrl}/api/v1/datasets?q={q}&select=id,title&${context.ownerFilter}&file=true",
+                        "url": "${context.dataFairUrl}/api/v1/datasets?select=id,title&size=50&${context.ownerFilter}&file=true",
+                        "qSearchParam": "q",
                         "itemsResults": "data.results",
                         "itemTitle": "item.title",
                         "itemKey": "item.id"
@@ -159,6 +160,7 @@
                       }
                     },
                     "layout": {
+                      "comp": "autocomplete",
                       "getItems": {
                         "expr": "parent.parent.parent.parent.data.sheets || []",
                         "itemsResults": "data",
@@ -284,7 +286,8 @@
             },
             "lines": {
               "type": "string",
-              "title": "Nombre de lignes",
+              "title": "Number of rows",
+              "x-i18n-title": { "fr": "Nombre de lignes" },
               "readOnly": true
             },
             "titleEditable": {
