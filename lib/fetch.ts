@@ -14,7 +14,7 @@ import type { SpreadsheetProcessingContext } from './context.ts'
  * @returns Name of extracted file
  */
 export const fetchHTTP = async (processingConfig: SpreadsheetProcessingContext['processingConfig'], tmpFile: string, axios: SpreadsheetProcessingContext['axios']) => {
-  const opts: AxiosRequestConfig = { responseType: 'stream', maxRedirects: 4 }
+  const opts: AxiosRequestConfig = { responseType: 'stream', maxRedirects: 5, timeout: 60000 }
 
   // File retrieval and download
   let res

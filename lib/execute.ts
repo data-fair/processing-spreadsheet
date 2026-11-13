@@ -12,6 +12,7 @@ import FormData from 'form-data'
 import type { SheetsTab, SpreadsheetProcessingContext } from './context.ts'
 import { fetchHTTP } from './fetch.ts'
 import { createTmpFile, removeSymlinks } from './tmp-file.ts'
+import { dfRetry } from './retry.ts'
 
 /**
  * Allows for a requested program shutdown to be scheduled.
@@ -20,6 +21,27 @@ let shouldBeStopped = false
 
 export const stop: () => Promise<void> = async () => {
   shouldBeStopped = true
+}
+
+/**
+ * Send a multipart upload to data-fair, retried on 429 (and on gateway errors when it
+ * does not create a dataset). The form is rebuilt on each attempt: its file stream can
+ * only be consumed once.
+ */
+const sendForm = async (axios: SpreadsheetProcessingContext['axios'], url: string, buildForm: () => FormData, log: SpreadsheetProcessingContext['log'], creates = false) => {
+  return await dfRetry(async () => {
+    const formData = buildForm()
+    const contentLength = await util.promisify(formData.getLength.bind(formData))()
+    await log.info(`Chargement de ${formatBytes(contentLength)}`)
+    return await axios({
+      method: 'post',
+      url,
+      data: formData,
+      maxContentLength: Infinity,
+      maxBodyLength: Infinity,
+      headers: { ...formData.getHeaders(), 'content-length': contentLength }
+    })
+  }, log, { label: `POST ${url}`, creates })
 }
 
 type SheetsList = Record<number, { name: string, featureCount: number }>
@@ -223,24 +245,15 @@ const createDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log 
     const tmpFileCSV = await createTmpFile(tmpDir, tmpFile, sheetsList[idSheet].name, log, () => shouldBeStopped)
     if (!tmpFileCSV) break
 
-    const formData = new FormData()
-    formData.append('title', sheet.title)
-    formData.append('origin', processingConfig.url)
-    formData.append('file', await fs.createReadStream(tmpFileCSV), { filename: path.parse(tmpFileCSV).base })
-    const getLength = util.promisify(formData.getLength.bind(formData))
-    const contentLength = await getLength()
-    await log.info(`Chargement de ${formatBytes(contentLength)}`)
-
     if (shouldBeStopped) break
 
-    const dataset = (await axios({
-      method: 'post',
-      url: 'api/v1/datasets',
-      data: formData,
-      maxContentLength: Infinity,
-      maxBodyLength: Infinity,
-      headers: { ...formData.getHeaders(), 'content-length': contentLength }
-    })).data
+    const dataset = (await sendForm(axios, 'api/v1/datasets', () => {
+      const formData = new FormData()
+      formData.append('title', sheet.title)
+      formData.append('origin', processingConfig.url)
+      formData.append('file', fs.createReadStream(tmpFileCSV), { filename: path.parse(tmpFileCSV).base })
+      return formData
+    }, log, true)).data
     await log.info(`   Jeu de données créé, id="${dataset.id}", titre="${dataset.title}"`)
 
     const datasetObject = { id: dataset.id, href: dataset.href, title: dataset.title }
@@ -316,8 +329,6 @@ const updateDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log 
     const dataset = update.dataset
     const idSheet = update.sheet.nb!
     const sheetName = update.sheet.name!
-    const formData = new FormData()
-
     await log.info(`Mise à jour du jeu ${dataset.title} avec la feuille ${idSheet} - ${sheetName}`)
 
     if (shouldBeStopped) return
@@ -328,22 +339,14 @@ const updateDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log 
     const tmpFileCSV = await createTmpFile(tmpDir, tmpFile, sheetsList[idSheet].name, log, () => shouldBeStopped)
     if (!tmpFileCSV) return
 
-    formData.append('file', await fs.createReadStream(tmpFileCSV), { filename: path.parse(tmpFileCSV).base })
-    formData.append('origin', processingConfig.url)
-    const getLength = util.promisify(formData.getLength.bind(formData))
-    const contentLength = await getLength()
-    await log.info(`Chargement de ${formatBytes(contentLength)}`)
-
     if (shouldBeStopped) return
 
-    await axios({
-      method: 'post',
-      url: `api/v1/datasets/${dataset.id}${update.forceUpdate ? '' : '?draft=true'}`,
-      data: formData,
-      maxContentLength: Infinity,
-      maxBodyLength: Infinity,
-      headers: { ...formData.getHeaders(), 'content-length': contentLength }
-    })
+    await sendForm(axios, `api/v1/datasets/${dataset.id}${update.forceUpdate ? '' : '?draft=true'}`, () => {
+      const formData = new FormData()
+      formData.append('file', fs.createReadStream(tmpFileCSV), { filename: path.parse(tmpFileCSV).base })
+      formData.append('origin', processingConfig.url)
+      return formData
+    }, log)
 
     await log.info('')
   }
