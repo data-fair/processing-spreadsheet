@@ -6,12 +6,11 @@ import util from 'util'
 import { execFile } from 'node:child_process'
 import fs from 'fs-extra'
 import path from 'path'
-import Excel from 'exceljs'
 import FormData from 'form-data'
 
 import type { SheetsTab, SpreadsheetProcessingContext } from './context.ts'
 import { fetchHTTP } from './fetch.ts'
-import { createTmpFile, removeSymlinks } from './tmp-file.ts'
+import { createTmpFile, readSheetsStructure, removeSymlinks } from './tmp-file.ts'
 import { dfRetry } from './retry.ts'
 
 /**
@@ -167,18 +166,17 @@ const download = async ({ processingConfig, tmpDir, axios, log } : SpreadsheetPr
 const extraction = async ({ log }: SpreadsheetProcessingContext, tmpFile : string) => {
   await log.step('Reading the structure of the sheets')
 
-  // Display sheets
-  const workbook = new Excel.Workbook()
-  await workbook.xlsx.readFile(tmpFile)
+  const sheets = await readSheetsStructure(tmpFile, () => shouldBeStopped, log)
+  if (!sheets) return
 
   const sheetsList: SheetsList = {}
 
-  for (const sheet of workbook.worksheets) {
-    if (sheet.columnCount <= 0) {
-      await log.warning(`Sheet ${sheet.id} - ${sheet.name}: no columns, skipped`)
+  for (const sheet of sheets) {
+    if (sheet.rowCount <= 0) {
+      await log.warning(`Sheet ${sheet.id} - ${sheet.name}: no data, skipped`)
     } else {
-      await log.info(`Sheet ${sheet.id} - ${sheet.name}: ${sheet.actualRowCount - 1} rows`)
-      sheetsList[sheet.id] = { name: sheet.name, featureCount: sheet.actualRowCount - 1 }
+      await log.info(`Sheet ${sheet.id} - ${sheet.name}: ${sheet.rowCount - 1} rows`)
+      sheetsList[sheet.id] = { name: sheet.name, featureCount: sheet.rowCount - 1 }
     }
   }
 
