@@ -11,7 +11,8 @@ import FormData from 'form-data'
 import type { SheetsTab, SpreadsheetProcessingContext } from './context.ts'
 import { fetchHTTP } from './fetch.ts'
 import { createTmpFile, readSheetsStructure, removeSymlinks } from './tmp-file.ts'
-import { dfRetry } from './retry.ts'
+import { dfRetry, errorStatus } from './retry.ts'
+import { attachToParent, createParentDataset, partOfParent } from './fragments.ts'
 
 /**
  * Allows for a requested program shutdown to be scheduled.
@@ -54,23 +55,32 @@ export const run: RunFunction<ProcessingConfig> = async (context) => {
 
   // Retrieving the contextual elements necessary for processing
   const { processingConfig, patchConfig } = context
-  const tmpFile = await download(context)
+  const downloaded = await download(context)
 
   if (shouldBeStopped) return
-  if (!tmpFile) return
+  if (!downloaded) return
+  const { tmpFile, fileTitle } = downloaded
   const sheetsList = await extraction(context, tmpFile)
 
   if (shouldBeStopped) return
   if (!sheetsList) return
 
   if (processingConfig.datasetMode === 'create') {
-    const result = await createDatasets(context, sheetsList, tmpFile)
+    const result = await createDatasets(context, sheetsList, tmpFile, fileTitle)
 
     // The lib-common-types signature only allows `dataset` (singular), but the worker's
     // patchConfig is a generic Object.assign on the config — `datasets` is supported at runtime.
-    if (result?.updateConfig?.length) await patchConfig({ datasetMode: 'update', datasets: result.updateConfig, sheets: result.sheetsTab, url: processingConfig.url.trim() } as any)
+    if (result?.updateConfig?.length) {
+      await patchConfig({
+        datasetMode: 'update',
+        datasets: result.updateConfig,
+        sheets: result.sheetsTab,
+        url: processingConfig.url.trim(),
+        ...(result.parentDataset ? { parentDataset: result.parentDataset } : {})
+      } as any)
+    }
   } else if (processingConfig.datasetMode === 'update') {
-    await updateDatasets(context, sheetsList, tmpFile)
+    await updateDatasets(context, sheetsList, tmpFile, fileTitle)
     await patchConfig({ url: processingConfig.url.trim() } as any)
   } else {
     const createConfig: SheetsTab[] = Object.keys(sheetsList).map(idSheet => ({
@@ -154,7 +164,8 @@ const download = async ({ processingConfig, tmpDir, axios, log } : SpreadsheetPr
 
   await log.info(`Processing ${xlsxFilename}`)
 
-  return tmpFile
+  // the title given to a parent dataset grouping the sheets
+  return { tmpFile, fileTitle: path.parse(xlsxFilename).name || 'Spreadsheet' }
 }
 
 /**
@@ -193,7 +204,7 @@ const extraction = async ({ log }: SpreadsheetProcessingContext, tmpFile : strin
  * @param tmpFile           Full path of the file to be processed
  * @returns   A list of objects associating sheets and datasets, or nothing at all to stop the program
  */
-const createDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log } : SpreadsheetProcessingContext, sheetsList: SheetsList, tmpFile: string) => {
+const createDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log } : SpreadsheetProcessingContext, sheetsList: SheetsList, tmpFile: string, fileTitle: string) => {
   // Narrow the union type to the create-mode branch (caller guarantees datasetMode === 'create').
   const processingConfig = rawConfig as CreateDatasets & Parameters
   await log.step('Creating the datasets')
@@ -232,6 +243,11 @@ const createDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log 
 
   await log.info(`Extracting the sheets ${sheetsTabCreate.map(sheet => (`${sheet.nb} - ${sheet.name}`)).join(', ')}`)
 
+  // a single sheet stays a standalone dataset: a parent would only add a level
+  const parentDataset = processingConfig.groupDatasets && sheetsTabCreate.length > 1
+    ? await createParentDataset(axios, fileTitle, processingConfig.url, log)
+    : undefined
+
   // On stop, break instead of return so the datasets already created are still saved in the config
   for (const sheet of sheetsTabCreate) {
     if (shouldBeStopped) break
@@ -249,6 +265,8 @@ const createDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log 
       const formData = new FormData()
       formData.append('title', sheet.title)
       formData.append('origin', processingConfig.url)
+      // a multipart body carries object properties as JSON strings
+      if (parentDataset) formData.append('partOf', JSON.stringify(partOfParent(parentDataset.id)))
       formData.append('file', fs.createReadStream(tmpFileCSV), { filename: path.parse(tmpFileCSV).base })
       return formData
     }, log, true)).data
@@ -261,7 +279,13 @@ const createDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log 
     await log.info('')
   }
 
-  return { sheetsTab, updateConfig }
+  if (parentDataset && !updateConfig.length) {
+    // stopped before the first sheet: an empty parent would be left behind
+    await axios.delete(`api/v1/datasets/${parentDataset.id}`)
+    return
+  }
+
+  return { sheetsTab, updateConfig, parentDataset }
 }
 
 /**
@@ -274,9 +298,9 @@ const createDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log 
  * @param tmpFile           Full path of the file to be processed
  * @returns   Returns nothing, used to stop the program
  */
-const updateDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log } : SpreadsheetProcessingContext, sheetsList: SheetsList, tmpFile: string) => {
+const updateDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log, patchConfig } : SpreadsheetProcessingContext, sheetsList: SheetsList, tmpFile: string, fileTitle: string) => {
   // Narrow the union type to the update-mode branch (caller guarantees datasetMode === 'update').
-  const processingConfig = rawConfig as UpdateDatasets
+  const processingConfig = rawConfig as UpdateDatasets & Parameters
   await log.step('Updating the datasets')
 
   // If there are no updates to extract, we stop here to simplify the display of logs on the interface.
@@ -290,6 +314,7 @@ const updateDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log 
   // ---------------------------------
 
   const datasetsUpdate = []
+  const lives = new Map<string, any>()
   // Checking the availability of the sheets and the datasets
   for (const update of processingConfig.datasets) {
     if (!update.dataset.id || !update.dataset.title) {
@@ -299,7 +324,7 @@ const updateDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log 
     }
 
     try {
-      await axios.get(`api/v1/datasets/${update.dataset.id}`)
+      lives.set(update.dataset.id, (await axios.get(`api/v1/datasets/${update.dataset.id}`)).data)
     } catch (err : any) {
       if ((err.status ?? err.response?.status) === 404) {
         await log.warning(`Dataset ${update.dataset.id} not found, it may have been deleted`)
@@ -319,6 +344,8 @@ const updateDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log 
 
     datasetsUpdate.push(update)
   }
+
+  await syncGrouping({ processingConfig, axios, log, patchConfig }, datasetsUpdate.map(update => ({ ...lives.get(update.dataset.id!), id: update.dataset.id! })), fileTitle)
 
   // We process each dataset to be updated
   for (const update of datasetsUpdate) {
@@ -347,5 +374,39 @@ const updateDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log 
     }, log)
 
     await log.info('')
+  }
+}
+
+/**
+ * Apply the grouping checkbox to datasets created earlier: checked, attach them to the
+ * parent (created on the spot when the config has none yet, or when it was deleted).
+ * Unchecked, or saved before the checkbox existed, nothing changes. A single dataset
+ * gets no parent of its own.
+ */
+export const syncGrouping = async (
+  { processingConfig, axios, log, patchConfig }: Pick<SpreadsheetProcessingContext, 'axios' | 'log' | 'patchConfig'> & { processingConfig: UpdateDatasets & Parameters },
+  lives: { id: string, title?: string, partOf?: { type: string, id: string } }[],
+  fileTitle: string
+) => {
+  if (processingConfig.groupDatasets !== true || !lives.length) return
+  let parent = processingConfig.parentDataset?.id ? processingConfig.parentDataset as { id: string, title?: string } : undefined
+
+  if (parent) {
+    try {
+      await axios.get(`api/v1/datasets/${parent.id}`)
+    } catch (err: any) {
+      if (errorStatus(err) !== 404) throw err
+      await log.warning(`The parent dataset ${parent.id} no longer exists, a new one is created`)
+      parent = undefined
+    }
+  }
+  if (!parent) {
+    if (lives.length < 2) return
+    await log.step('Grouping the datasets')
+    parent = await createParentDataset(axios, fileTitle, processingConfig.url, log)
+    await patchConfig({ parentDataset: parent } as any)
+  }
+  for (const live of lives) {
+    await attachToParent(axios, live, parent.id, log)
   }
 }
