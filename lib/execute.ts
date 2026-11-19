@@ -366,7 +366,7 @@ const updateDatasets = async ({ processingConfig: rawConfig, axios, tmpDir, log,
 
     if (shouldBeStopped) return
 
-    await sendForm(axios, `api/v1/datasets/${dataset.id}${update.forceUpdate ? '' : '?draft=true'}`, () => {
+    await sendForm(axios, `api/v1/datasets/${dataset.id}?draft=${update.forceUpdate ? 'always' : 'compatibleOrCancel'}`, () => {
       const formData = new FormData()
       formData.append('file', fs.createReadStream(tmpFileCSV), { filename: path.parse(tmpFileCSV).base })
       formData.append('origin', processingConfig.url)

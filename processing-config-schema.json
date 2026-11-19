@@ -181,7 +181,9 @@
                   "forceUpdate": {
                     "type" : "boolean",
                     "title": "Force schema update",
-                    "x-i18n-title": { "fr": "Forcer la mise à jour du schéma" }
+                    "x-i18n-title": { "fr": "Forcer la mise à jour du schéma" },
+                    "description": "Unchecked, a file whose columns no longer match the dataset is rejected and the published data stays online. Checked, the new file always replaces the data, even when its columns changed.",
+                    "x-i18n-description": { "fr": "Décochée, un fichier dont les colonnes ne correspondent plus au jeu est rejeté et les données publiées restent en ligne. Cochée, le nouveau fichier remplace toujours les données, même si ses colonnes ont changé." }
                   }
                 }
               }

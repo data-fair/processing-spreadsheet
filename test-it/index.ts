@@ -97,7 +97,7 @@ describe('Spreadsheet processing', () => {
 
     await xlsxPlugin.run(ctx)
     assert.equal(uploads.length, 2)
-    assert.equal(uploads[1].url, '/api/v1/datasets/ds1?draft=true')
+    assert.equal(uploads[1].url, '/api/v1/datasets/ds1?draft=compatibleOrCancel')
   })
 
   const twoSheets = [
@@ -153,7 +153,7 @@ describe('Spreadsheet processing', () => {
       { url: '/api/v1/datasets/old1', body: { partOf: { type: 'dataset', id: parentId } } },
       { url: '/api/v1/datasets/old2', body: { partOf: { type: 'dataset', id: parentId } } }
     ])
-    assert.deepEqual(uploads.slice(1).map(upload => upload.url), ['/api/v1/datasets/old1?draft=true', '/api/v1/datasets/old2?draft=true'])
+    assert.deepEqual(uploads.slice(1).map(upload => upload.url), ['/api/v1/datasets/old1?draft=compatibleOrCancel', '/api/v1/datasets/old2?draft=compatibleOrCancel'])
   })
 
   it('replaces a parent dataset that was deleted', async () => {
